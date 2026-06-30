@@ -1,17 +1,49 @@
 import tiktoken
 import torch
 import torch.nn as nn
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import IterableDataset
+from datasets import load_dataset
 
 CONFIG = {
     "vocab_size": 50257, 
     "context_size": 256, 
-    "emb_dim": 768, 
-    "n_heads": 12,
-    "n_layers": 12, 
+    "emb_dim": 300, 
+    "n_heads": 6,
+    "n_layers": 6, 
     "drop_rate": 0.1,
     "qkv_bias": False
 }
+
+dataset = load_dataset(
+    "HuggingFaceTB/smollm-corpus", 
+    "cosmopedia-v2", 
+    split="train",
+    streaming=True
+)
+
+class Dataset(IterableDataset):
+    def __init__(self, dataset, tokenizer, context_size):
+        super().__init__()
+        self.dataset = dataset
+        self.tokenizer = tokenizer
+        self.context_size = context_size
+
+    def __iter__(self):
+        buffer = []
+
+        for sample in self.dataset:
+            text = sample["text"]
+            tokens = self.tokenizer.encode(text, allowed_special={"<|endoftext|>"})
+            buffer.extend(tokens)
+
+            while len(buffer) >= self.context_size+1:
+                chunk = buffer[:self.context_size+1]
+                buffer = buffer[self.context_size+1:]
+
+                x = torch.tensor(chunk[:-1], dtype=torch.long)
+                y = torch.tensor(chunk[1:], dtype=torch.long)
+
+                yield x, y
 
 class MultiHeadAttention(nn.Module):
     def __init__(self, d_in, d_out, context_size, dropout, num_heads, qkv_bias):
@@ -117,7 +149,7 @@ class TransformerBlock(nn.Module):
 
         return x
     
-class GPTModel(nn.Module):
+class LLM(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.tok_emb = nn.Embedding(config["vocab_size"], config["emb_dim"])
