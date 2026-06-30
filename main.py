@@ -187,6 +187,57 @@ def token_ids_to_text(token_ids, tokenizer):
     flat = token_ids.squeeze(0)
     return tokenizer.decode(flat.tolist())
 
+def train(model, train_loader, optimizer, device):
+    model.train()
+
+    for step, (x, y) in enumerate(train_loader):
+        x = x.to(device)
+        y = y.to(device)
+
+        logits = model(x)
+
+        loss = nn.functional.cross_entropy(
+            logits.view(-1, logits.size(-1)),
+            y.view(-1)
+        )
+
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+        if step % 100 == 0:
+            print(f"Step {step}, Loss: {loss.item()}")
+
+        if step % 1000 == 0:
+            torch.save({
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "step": step,
+                "config": CONFIG
+            }, f"checkpoint_step_{step}.pt")
+
+        if step >= 100_000:
+            break
+
+@torch.no_grad()
+def generate(model, tokenizer, prompt, max_output_size, context_size, device):
+    model.eval()
+
+    input_ids = text_to_token_ids(prompt, tokenizer).to(device)
+
+    for _ in range(max_output_size):
+        current_input = input_ids[:, -context_size:]
+
+        logits = model(current_input)
+        logits = logits[:, -1, :]
+
+        next_token_id = torch.argmax(logits, dim=-1, keepdim=True)
+        input_ids = torch.cat([input_ids, next_token_id], dim=-1)
+
+    model.train()
+
+    return token_ids_to_text(input_ids, tokenizer)
+
 tokenizer = tiktoken.get_encoding("gpt2")
 train_dataset = Dataset(dataset, tokenizer, CONFIG["context_size"])
 train_loader = DataLoader(train_dataset, batch_size=16, num_workers=0)
@@ -199,26 +250,3 @@ optimizer = torch.optim.AdamW(
     betas=(0.9, 0.95), 
     weight_decay=0.1
 )
-
-model.train()
-
-for step, (x, y) in enumerate(train_loader):
-    x = x.to(device)
-    y = y.to(device)
-
-    logits = model(x)
-
-    loss = nn.functional.cross_entropy(
-        logits.view(-1, logits.size(-1)),
-        y.view(-1)
-    )
-
-    optimizer.zero_grad()
-    loss.backward()
-    optimizer.step()
-
-    if step % 100 == 0:
-        print(f"Step {step}, Loss: {loss.item()}")
-
-    if step >= 10000:
-        break
