@@ -1,8 +1,6 @@
-import tiktoken
 import torch
 import torch.nn as nn
-from torch.utils.data import IterableDataset, DataLoader
-from datasets import load_dataset
+import numpy as np
 
 CONFIG = {
     "vocab_size": 50257, 
@@ -13,37 +11,6 @@ CONFIG = {
     "drop_rate": 0.1,
     "qkv_bias": False
 }
-
-dataset = load_dataset(
-    "HuggingFaceTB/smollm-corpus", 
-    "cosmopedia-v2", 
-    split="train",
-    streaming=True
-)
-
-class Dataset(IterableDataset):
-    def __init__(self, dataset, tokenizer, context_size):
-        super().__init__()
-        self.dataset = dataset
-        self.tokenizer = tokenizer
-        self.context_size = context_size
-
-    def __iter__(self):
-        buffer = []
-
-        for sample in self.dataset:
-            text = sample["text"]
-            tokens = self.tokenizer.encode(text, allowed_special={"<|endoftext|>"})
-            buffer.extend(tokens)
-
-            while len(buffer) >= self.context_size+1:
-                chunk = buffer[:self.context_size+1]
-                buffer = buffer[self.context_size+1:]
-
-                x = torch.tensor(chunk[:-1], dtype=torch.long)
-                y = torch.tensor(chunk[1:], dtype=torch.long)
-
-                yield x, y
 
 class MultiHeadAttention(nn.Module):
     def __init__(self, d_in, d_out, context_size, dropout, num_heads, qkv_bias):
@@ -111,7 +78,7 @@ class GELU(nn.Module):
         super().__init__()
 
     def forward(self, x):
-        return 0.5 * x * (1 + torch.tanh(torch.sqrt(2.0 / torch.pi) * (x + 0.044715 * torch.pow(x, 3))))
+        return 0.5 * x * (1 + torch.tanh(np.sqrt(2.0 / torch.pi) * (x + 0.044715 * torch.pow(x, 3))))
     
 class FeedForward(nn.Module):
     def __init__(self, config):
@@ -177,76 +144,3 @@ class LLM(nn.Module):
         logits = self.out_head(x)
 
         return logits
-    
-def text_to_token_ids(text, tokenizer):
-    encoded = tokenizer.encode(text, allowed_special={"<|endoftext|>"})
-    encoded_tensor = torch.tensor(encoded).unsqueeze(0)
-    return encoded_tensor
-
-def token_ids_to_text(token_ids, tokenizer):
-    flat = token_ids.squeeze(0)
-    return tokenizer.decode(flat.tolist())
-
-def train(model, train_loader, optimizer, device):
-    model.train()
-
-    for step, (x, y) in enumerate(train_loader):
-        x = x.to(device)
-        y = y.to(device)
-
-        logits = model(x)
-
-        loss = nn.functional.cross_entropy(
-            logits.view(-1, logits.size(-1)),
-            y.view(-1)
-        )
-
-        optimizer.zero_grad()
-        loss.backward()
-        optimizer.step()
-
-        if step % 100 == 0:
-            print(f"Step {step}, Loss: {loss.item()}")
-
-        if step % 1000 == 0:
-            torch.save({
-                "model": model.state_dict(),
-                "optimizer": optimizer.state_dict(),
-                "step": step,
-                "config": CONFIG
-            }, f"checkpoint_step_{step}.pt")
-
-        if step >= 100_000:
-            break
-
-@torch.no_grad()
-def generate(model, tokenizer, prompt, max_output_size, context_size, device):
-    model.eval()
-
-    input_ids = text_to_token_ids(prompt, tokenizer).to(device)
-
-    for _ in range(max_output_size):
-        current_input = input_ids[:, -context_size:]
-
-        logits = model(current_input)
-        logits = logits[:, -1, :]
-
-        next_token_id = torch.argmax(logits, dim=-1, keepdim=True)
-        input_ids = torch.cat([input_ids, next_token_id], dim=-1)
-
-    model.train()
-
-    return token_ids_to_text(input_ids, tokenizer)
-
-tokenizer = tiktoken.get_encoding("gpt2")
-train_dataset = Dataset(dataset, tokenizer, CONFIG["context_size"])
-train_loader = DataLoader(train_dataset, batch_size=16, num_workers=0)
-
-device = "cuda" if torch.cuda.is_available() else "cpu"
-model = LLM(CONFIG).to(device)
-optimizer = torch.optim.AdamW(
-    model.parameters(), 
-    lr=3e-4, 
-    betas=(0.9, 0.95), 
-    weight_decay=0.1
-)
