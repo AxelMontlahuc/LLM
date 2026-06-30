@@ -1,7 +1,7 @@
 import tiktoken
 import torch
 import torch.nn as nn
-from torch.utils.data import IterableDataset
+from torch.utils.data import IterableDataset, DataLoader
 from datasets import load_dataset
 
 CONFIG = {
@@ -186,3 +186,39 @@ def text_to_token_ids(text, tokenizer):
 def token_ids_to_text(token_ids, tokenizer):
     flat = token_ids.squeeze(0)
     return tokenizer.decode(flat.tolist())
+
+tokenizer = tiktoken.get_encoding("gpt2")
+train_dataset = Dataset(dataset, tokenizer, CONFIG["context_size"])
+train_loader = DataLoader(train_dataset, batch_size=16, num_workers=0)
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+model = LLM(CONFIG).to(device)
+optimizer = torch.optim.AdamW(
+    model.parameters(), 
+    lr=3e-4, 
+    betas=(0.9, 0.95), 
+    weight_decay=0.1
+)
+
+model.train()
+
+for step, (x, y) in enumerate(train_loader):
+    x = x.to(device)
+    y = y.to(device)
+
+    logits = model(x)
+
+    loss = nn.functional.cross_entropy(
+        logits.view(-1, logits.size(-1)),
+        y.view(-1)
+    )
+
+    optimizer.zero_grad()
+    loss.backward()
+    optimizer.step()
+
+    if step % 100 == 0:
+        print(f"Step {step}, Loss: {loss.item()}")
+
+    if step >= 10000:
+        break
